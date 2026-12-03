@@ -1877,6 +1877,86 @@ async function runDoctor(jsonOutput = false) {
   return report;
 }
 
+// Manual catalog protocol documented by enigma550/LenovoMotoFirmwareDownloader
+// (commit 061a16cb); independently implemented using MFD's existing API client.
+async function searchCatalogModel(model, json = false) {
+  if (!session.jwt) throw new Error('No active session. Run login first.');
+  if (!session.rsaPublicKey) await fetchRsaKey();
+  async function catalogRequest(endpoint, parameters) {
+    const response = await apiRequest('/rescueDevice/' + endpoint + '.jhtml', parameters);
+    const result = await parseJsonResponse(response);
+    if (checkAuthFailure(response.status, result)) throw new Error('Session expired; run login again.');
+    if (!response.ok || result.code !== '0000') {
+      throw new Error(endpoint + ': HTTP ' + response.status + ' code=' + (result.code ?? 'unknown') + ' ' + (result.desc ?? ''));
+    }
+    return result.content;
+  }
+  const catalog = await catalogRequest('getModelNames', {});
+  const rows = Array.isArray(catalog) ? catalog : catalog?.models;
+  if (!Array.isArray(rows)) throw new Error('Unexpected model catalog format.');
+  const matches = rows.filter(row => typeof row?.modelName === 'string' && row.modelName.toUpperCase() === model.toUpperCase() && typeof row.marketName === 'string' && row.marketName.length);
+  if (!matches.length) throw new Error('Model not present in manual selection catalog: ' + model);
+  const queue = matches.map(row => ({ parameters: { modelName: row.modelName, marketName: row.marketName }, depth: 0 }));
+  const seen = new Set();
+  const builds = [];
+  const failures = [];
+  while (queue.length && seen.size < 100) {
+    const { parameters, depth } = queue.shift();
+    const key = JSON.stringify(Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b)));
+    if (seen.has(key)) continue;
+    if (depth > 15) { failures.push('Parameter depth limit reached'); continue; }
+    seen.add(key);
+    console.error('Manual selection: ' + JSON.stringify(parameters));
+    let content;
+    try {
+      content = await catalogRequest('getResource', parameters);
+    } catch (error) {
+      if (/session expired/i.test(error.message)) throw error;
+      failures.push(error.message);
+      console.error('[!] ' + error.message);
+      continue;
+    }
+    if (!Array.isArray(content) || !content.length) {
+      failures.push('Empty or unexpected manual selection response');
+      continue;
+    }
+    let recognized = false;
+    for (const item of content) {
+      if (typeof item?.romResource?.uri === 'string' && item.romResource.uri.trim()) {
+        builds.push({ ...item, selectedParameters: parameters });
+        recognized = true;
+        continue;
+      }
+      const name = item?.paramProperty?.property;
+      const values = item?.paramValues;
+      if (typeof name === 'string' && name && Array.isArray(values)) {
+        const choices = [...new Set(values.filter(value => typeof value === 'string' && value.length))];
+        if (choices.length) {
+          recognized = true;
+          console.error('Server choices for ' + name + ': ' + JSON.stringify(choices));
+          for (const value of choices) queue.push({ parameters: { ...parameters, [name]: value }, depth: depth + 1 });
+        }
+      }
+    }
+    if (!recognized) failures.push('Response contained neither ROM nor parameter choices');
+  }
+  if (queue.length) failures.push('Request limit reached; some branches not explored');
+  saveState();
+  if (!builds.length) throw new Error('No ROM returned by manual catalog. ' + [...new Set(failures)].join('; '));
+  builds.sort((a, b) => String(b.romResource.publishDate || '').localeCompare(String(a.romResource.publishDate || '')));
+  if (failures.length) console.error('[!] Some branches failed: ' + [...new Set(failures)].join('; '));
+  if (json) console.log(JSON.stringify(builds, null, 2));
+  else for (const item of builds) {
+    console.log('\nDevice: ' + item.selectedParameters.marketName + ' (' + item.selectedParameters.modelName + ')');
+    console.log('Selection: ' + JSON.stringify(item.selectedParameters));
+    console.log('ROM Package: ' + (item.romResource.name || 'N/A'));
+    console.log('Publish Date: ' + (item.romResource.publishDate || 'N/A'));
+    const uri = item.romResource.uri;
+    console.log('ROM Link: ' + (/^https?:\/\//i.test(uri) ? uri : 'https://' + uri));
+    if (item.flashFlow) console.log('Flash Flow: ' + item.flashFlow);
+  }
+}
+
 function showHelp() {
   console.log(`Moto Firmware Downloader (MFD) v${VERSION}`);
   console.log("\nUsage:");
@@ -1887,6 +1967,7 @@ function showHelp() {
   console.log("      --stdin                Non-interactive: read the token from stdin (Get-Clipboard | mfd login --stdin)");
   console.log("  mfd imei <Model> <IMEI|Serial> [opts] Lookup and download firmware for a device");
   console.log("                                        (WiFi-only tablets: pass the serial, optionally with --serial)");
+  console.log("  mfd model <Model> [--json]           Manual firmware catalog lookup (read-only)");
   console.log("  mfd search <Model> [--json]          Query required device match parameters");
   console.log("  mfd doctor [--json]                  Diagnose DNS, TCP/TLS, proxy and HTTP reachability");
   console.log("\nOptions for 'imei':");
@@ -1949,6 +2030,14 @@ function parseCliArgs(argv) {
 
   if (command === "doctor" || command === "diagnose") {
     return { command: "doctor", json: rest.includes("--json") };
+  }
+
+  if (command === "model") {
+    if (!rest[0] || rest[0].startsWith("-") || rest.slice(1).some(arg => arg !== "--json")) {
+      console.error("Usage: mfd model <Model> [--json]");
+      process.exit(1);
+    }
+    return { command, model: rest[0], json: rest.includes("--json") };
   }
 
   if (command === "search") {
@@ -2059,6 +2148,8 @@ try {
       outputDir: parsed.outputDir,
       threads: parsed.threads
     });
+  } else if (parsed.command === "model") {
+    await searchCatalogModel(parsed.model, parsed.json);
   } else if (parsed.command === "search") {
     await searchParameters(parsed.model, parsed.json);
   }

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#requirements)
 
-A modern, standalone Node.js CLI tool to authenticate with the Motorola Rescue and Smart Assistant (RSA) API, discover available firmware releases across regional channels, and download official ROM packages directly from high-speed AWS S3 buckets.
+A modern, standalone Node.js CLI tool to authenticate with the Motorola / Lenovo Rescue and Smart Assistant (RSA) API, discover available firmware releases across regional channels and the manual model catalog, and download official ROM packages directly from high-speed AWS S3 buckets.
 
 This tool bypasses the `410 Missing device fingerprint` and `411 Invalid device fingerprint` errors introduced in the 2024-2026 server security updates by dynamically replicating the RSA encryption implemented in the official Windows client.
 
@@ -24,6 +24,7 @@ Older versions (`<= 1.2.4`) remain on the npm registry as frozen artifacts. They
 
 * **Interactive Guided Wizard:** Run `mfd` without arguments to launch a step-by-step assistant that searches, lists available regional builds, and downloads with one click.
 * **IMEI or Serial Lookup:** Cellular devices are looked up by IMEI, WiFi-only tablets by serial number, mirroring the endpoint the official client uses for each case. See [`docs/DEVICE-IDENTIFIERS.md`](docs/DEVICE-IDENTIFIERS.md).
+* **Manual Model Lookup:** Query the official catalog by model without an IMEI, serial number or carrier. The `model` command follows server-provided selection parameters and prints firmware links, newest publish date first. Confirmed on Lenovo Idea Tab Pro Gen 2 (`TB390FU`).
 * **Guided Token Capture:** The login prompt prints the exact steps to grab the session token from the browser (console or Network tab). Both the JWT and the 32-character token formats are accepted. See [`docs/AUTHENTICATION.md`](docs/AUTHENTICATION.md).
 * **Accelerated Multi-Threaded Downloads:** Uses parallel HTTP `Range: bytes` chunks to maximize bandwidth on high-speed connections.
 * **Automated Integrity Verification:** Validates ZIP structural integrity (EOCD/Central Directory) and AWS S3 ETag/MD5 checksums after download.
@@ -39,6 +40,8 @@ Older versions (`<= 1.2.4`) remain on the npm registry as frozen artifacts. They
 ---
 
 ## Installation
+
+> **Fork users:** The upstream badges, installers and download URLs below still point to the original project. To use this fork's model lookup, run `node mfd-cli.mjs` from your local checkout or install the local file with `MFD_SOURCE="$PWD/mfd-cli.mjs" ./install.sh` on macOS/Linux.
 
 ### Option A: One-line installer (Recommended)
 
@@ -155,6 +158,25 @@ mfd imei XT2415-1 351234567890123 --carrier reteu --download -t 8 -o ./firmwares
 mfd imei XT2435-1 351234567890123 --urls-only | xargs -n 1 aria2c -x 16
 ```
 
+#### Manual Model Lookup (No IMEI or Serial Required)
+
+```bash
+mfd login
+mfd model TB390FU
+mfd model TB390FU --json
+```
+
+Or run directly from this repository: `node mfd-cli.mjs model TB390FU`.
+The model must be listed in Lenovo's manual selection catalog. The command resolves
+its official market name and follows server-provided selection options, returning
+ROM package names, publish dates and signed download links. It does not download
+or flash firmware. JSON mode returns an array of resource records, including
+`selectedParameters`; diagnostics go to stderr. Traversal is limited to 100
+unique selection states and a depth of 15, and incomplete branches are reported.
+A missing model or failed lookup does not prove that no firmware exists. The
+rescue catalog may also lag OTA releases. See [device identifiers](docs/DEVICE-IDENTIFIERS.md)
+for verification status.
+
 #### Query Device Match Parameters
 ```bash
 mfd search <Model> [--json]
@@ -248,7 +270,7 @@ $env:MFD_BROWSER="C:\path\to\browser.exe"; mfd login   # Windows PowerShell
 
 ## Credits and Acknowledgments
 * **Reverse Engineering & Node.js Implementation:** **JoshRob**
-* **Base Architecture & Concept:** [enigma550/LenovoMotoFirmwareDownloader]
+* **Base Architecture & Concept / Manual Catalog Protocol Reference:** [enigma550/LenovoMotoFirmwareDownloader](https://github.com/enigma550/LenovoMotoFirmwareDownloader) (manual selection API reference at commit `061a16cb`; the Node.js catalog lookup uses MFD's existing API client).
 * **Community Discussion:** [Official Thread on XDA Forums](https://xdaforums.com/t/tool-cross-platform-moto-firmware-downloader-mfd-v1-1-0-official-s3-roms-rsa-410-411-bypass.4799998/)
 
 ---
